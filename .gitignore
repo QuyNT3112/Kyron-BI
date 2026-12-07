@@ -11,6 +11,19 @@ build/
 .vite/
 *.tsbuildinfo
 
+# Hide secondary docs on GitHub (keep single README.md overview)
+AI_ENGINE_DESIGN.md
+API_DOCUMENTATION.md
+ARCHITECTURE.md
+BI_ENGINE_DESIGN.md
+DATABASE_SCHEMA.md
+DEPLOYMENT.md
+DEVELOPMENT_GUIDE.md
+FEATURE_STATUS.md
+ROADMAP.md
+SECURITY.md
+TESTING.md
+
 # Environment & Secrets
 .env
 .env.local
