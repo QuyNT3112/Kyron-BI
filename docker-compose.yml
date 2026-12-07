@@ -1,0 +1,133 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kyron-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-kyron}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kyron_dev_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-kyron_bi}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kyron} -d ${POSTGRES_DB:-kyron_bi}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: kyron-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: kyron-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: kyron-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  bi-engine:
+    build:
+      context: ./apps/bi-engine
+      dockerfile: Dockerfile
+    container_name: kyron-bi-engine
+    environment:
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-kyron_internal_token_change_in_production}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kyron}:${POSTGRES_PASSWORD:-kyron_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-kyron_bi}
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      DATA_DIR: /app/data
+    ports:
+      - "8000:8000"
+    volumes:
+      - bi_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  bi-worker:
+    build:
+      context: ./apps/bi-engine
+      dockerfile: Dockerfile
+    container_name: kyron-bi-worker
+    command: celery -A app.workers.celery_app worker --loglevel=info
+    environment:
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-kyron_internal_token_change_in_production}
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      DATA_DIR: /app/data
+    volumes:
+      - bi_data:/app/data
+    depends_on:
+      - redis
+      - bi-engine
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: kyron-api
+    environment:
+      API_PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-kyron}:${POSTGRES_PASSWORD:-kyron_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-kyron_bi}
+      JWT_SECRET: ${JWT_SECRET:-kyron_jwt_secret_change_in_production_32chars}
+      BI_ENGINE_URL: http://bi-engine:8000
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-kyron_internal_token_change_in_production}
+      CORS_ORIGIN: http://localhost:5173
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bi-engine:
+        condition: service_started
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+    container_name: kyron-web
+    environment:
+      VITE_API_URL: http://localhost:4000/api/v1
+      VITE_WS_URL: http://localhost:4000
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  ollama_data:
+  bi_data:
