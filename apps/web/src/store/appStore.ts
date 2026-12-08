@@ -1,17 +1,6 @@
 import { create } from 'zustand';
 
-export type NavSection =
-  | 'home'
-  | 'workspaces'
-  | 'datasources'
-  | 'etl'
-  | 'modeling'
-  | 'studio'
-  | 'ai'
-  | 'reports'
-  | 'automation'
-  | 'admin'
-  | 'settings';
+export type NavSection = 'home' | 'dashboard';
 
 interface User {
   id: string;
@@ -21,51 +10,43 @@ interface User {
   organizationId?: string;
 }
 
+function parseDashboardIdFromPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/dashboard\/([^/]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
 interface AppState {
   user: User | null;
   token: string | null;
   theme: 'light' | 'dark';
-  mode: 'simple' | 'advanced';
   activeNav: NavSection;
-  activeProjectId: string | null;
-  activeWorkspaceId: string | null;
   activeDashboardId: string | null;
-  datasets: any[];
-  projects: any[];
-  workspaces: any[];
 
   setAuth: (user: User, token: string) => void;
   logout: () => void;
   toggleTheme: () => void;
-  setMode: (mode: 'simple' | 'advanced') => void;
   setActiveNav: (nav: NavSection) => void;
-  setActiveProjectId: (id: string | null) => void;
-  setActiveWorkspaceId: (id: string | null) => void;
   setActiveDashboardId: (id: string | null) => void;
-  setDatasets: (datasets: any[]) => void;
-  setProjects: (projects: any[]) => void;
-  setWorkspaces: (workspaces: any[]) => void;
+  navigateToDashboard: (datasetId: string) => void;
+  navigateHome: () => void;
 }
+
+const initialDashboardId = parseDashboardIdFromPath();
 
 export const useAppStore = create<AppState>((set) => ({
   user: (() => {
     try {
       const raw = localStorage.getItem('kyron_user');
-      return raw ? JSON.parse(raw) : null;
+      return raw ? JSON.parse(raw) : { id: 'demo-architect', email: 'architect@kyron.bi', name: 'Data Architect', role: 'admin' };
     } catch {
-      return null;
+      return { id: 'demo-architect', email: 'architect@kyron.bi', name: 'Data Architect', role: 'admin' };
     }
   })(),
-  token: localStorage.getItem('kyron_token'),
+  token: localStorage.getItem('kyron_token') || 'zero-config-session',
   theme: (localStorage.getItem('kyron_theme') as 'light' | 'dark') || 'light',
-  mode: 'advanced',
-  activeNav: 'home',
-  activeProjectId: null,
-  activeWorkspaceId: null,
-  activeDashboardId: null,
-  datasets: [],
-  projects: [],
-  workspaces: [],
+  activeNav: initialDashboardId ? 'dashboard' : 'home',
+  activeDashboardId: initialDashboardId,
 
   setAuth: (user, token) => {
     localStorage.setItem('kyron_token', token);
@@ -85,12 +66,18 @@ export const useAppStore = create<AppState>((set) => ({
       else document.documentElement.classList.remove('dark');
       return { theme: next };
     }),
-  setMode: (mode) => set({ mode }),
   setActiveNav: (activeNav) => set({ activeNav }),
-  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
-  setActiveWorkspaceId: (activeWorkspaceId) => set({ activeWorkspaceId }),
   setActiveDashboardId: (activeDashboardId) => set({ activeDashboardId }),
-  setDatasets: (datasets) => set({ datasets }),
-  setProjects: (projects) => set({ projects }),
-  setWorkspaces: (workspaces) => set({ workspaces }),
+  navigateToDashboard: (datasetId) => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', `/dashboard/${encodeURIComponent(datasetId)}`);
+    }
+    set({ activeDashboardId: datasetId, activeNav: 'dashboard' });
+  },
+  navigateHome: () => {
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', '/');
+    }
+    set({ activeNav: 'home' });
+  },
 }));

@@ -1,0 +1,13 @@
+{
+  "rows": 100000,
+  "platform": "Windows-10-10.0.26100-SP0",
+  "cpus": 16,
+  "bronze_ingestion_ms": 744.23,
+  "silver_etl_ms": 88.14,
+  "gold_etl_ms": 84.27,
+  "total_etl_ms": 916.64,
+  "duckdb_cold_query_ms": 209.32,
+  "duckdb_cached_query_ms": 0.16,
+  "duckdb_10_concurrent_ms": 291.07,
+  "quality_score": 100.0
+}

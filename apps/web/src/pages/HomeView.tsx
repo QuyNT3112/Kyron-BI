@@ -1,209 +1,316 @@
-import React, { useEffect, useState } from 'react';
-import { Sparkles, Upload, LayoutDashboard, Landmark, Star, Activity, Bell, ArrowRight } from 'lucide-react';
-import { api } from '../lib/api';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  UploadCloud,
+  Sparkles,
+  CheckCircle2,
+  Loader2,
+  AlertCircle,
+  LayoutDashboard,
+  Landmark,
+  Users,
+  ArrowRight,
+  Clock,
+} from 'lucide-react';
+import {
+  getJobStatus,
+  listAutoDashboards,
+  PipelineJobState,
+  triggerSampleAutoDashboard,
+  uploadAutoDashboardFile,
+} from '../lib/api';
 import { useAppStore } from '../store/appStore';
 
-export const HomeView: React.FC = () => {
-  const { setActiveNav, setActiveProjectId, setActiveDashboardId, activeProjectId, setDatasets, setProjects, setWorkspaces } = useAppStore();
-  const [homeData, setHomeData] = useState<any>(null);
-  const [seeding, setSeeding] = useState(false);
-  const [seedMsg, setSeedMsg] = useState<string | null>(null);
+const PIPELINE_STEPS = [
+  { key: 'INGESTING', label: 'Bronze', desc: 'Raw Ingestion' },
+  { key: 'CLEANING_SILVER', label: 'Silver', desc: 'Cleaning & Quality' },
+  { key: 'BUILDING_GOLD', label: 'Gold', desc: 'Parquet & Pre-Aggs' },
+  { key: 'GENERATING_DASHBOARD', label: 'AI Dashboard', desc: 'Pydantic Blueprint + DuckDB' },
+];
 
-  const loadHome = async () => {
-    try {
-      const { data } = await api.get('/home');
-      setHomeData(data);
-      setWorkspaces(data.workspaces || []);
-      setProjects(data.recentProjects || []);
-      setDatasets(data.recentDatasets || []);
-      if (!activeProjectId && data.recentProjects?.[0]) {
-        setActiveProjectId(data.recentProjects[0].id);
+export const HomeView: React.FC = () => {
+  const { navigateToDashboard } = useAppStore();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [dragActive, setDragActive] = useState(false);
+  const [jobState, setJobState] = useState<PipelineJobState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [dashboards, setDashboards] = useState<any[]>([]);
+  const [loadingList, setLoadingList] = useState(true);
+
+  useEffect(() => {
+    listAutoDashboards()
+      .then((list) => setDashboards(list))
+      .catch(() => setDashboards([]))
+      .finally(() => setLoadingList(false));
+  }, []);
+
+  // Poll job status until COMPLETED or FAILED
+  useEffect(() => {
+    if (!jobState || jobState.status === 'COMPLETED' || jobState.status === 'FAILED') return;
+    const timer = setInterval(async () => {
+      try {
+        const latest = await getJobStatus(jobState.job_id);
+        setJobState(latest);
+        if (latest.status === 'COMPLETED' && latest.dashboard_id) {
+          clearInterval(timer);
+          setTimeout(() => navigateToDashboard(latest.dashboard_id!), 450);
+        } else if (latest.status === 'FAILED') {
+          clearInterval(timer);
+          setError(latest.error || 'Pipeline execution failed');
+        }
+      } catch (err: any) {
+        clearInterval(timer);
+        setError(err?.response?.data?.detail || err?.message || 'Failed to poll job status');
       }
-    } catch (e) {
-      console.error(e);
+    }, 350);
+    return () => clearInterval(timer);
+  }, [jobState, navigateToDashboard]);
+
+  const handleFile = async (file: File) => {
+    setError(null);
+    try {
+      const res = await uploadAutoDashboardFile(file);
+      setJobState({
+        job_id: res.job_id,
+        dataset_id: res.dataset_id,
+        status: 'QUEUED',
+        current_step: `Uploading ${res.filename}...`,
+        progress_pct: 5,
+        step_timings_ms: {},
+        total_duration_ms: 0,
+      });
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || err?.message || 'Upload failed');
     }
   };
 
-  useEffect(() => {
-    loadHome();
-  }, []);
-
-  const handleSeedBanking = async () => {
-    if (!activeProjectId) return;
-    setSeeding(true);
-    setSeedMsg(null);
+  const handleSample = async (sampleKey: 'credit_risk' | 'bank_churn') => {
+    setError(null);
     try {
-      await api.post('/datasets/banking/seed', { projectId: activeProjectId });
-      setSeedMsg('Synthetic Banking & Financial BI datasets loaded (clearly labeled SYNTHETIC_DEMO).');
-      await loadHome();
-    } catch (e: any) {
-      setSeedMsg(e?.response?.data?.message || 'Failed to seed banking datasets');
-    } finally {
-      setSeeding(false);
+      const res = await triggerSampleAutoDashboard(sampleKey, 5000);
+      setJobState({
+        job_id: res.job_id,
+        dataset_id: res.dataset_id,
+        status: 'QUEUED',
+        current_step: 'Starting 1-Click Banking Pipeline...',
+        progress_pct: 5,
+        step_timings_ms: {},
+        total_duration_ms: 0,
+      });
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || err?.message || 'Could not start sample pipeline');
     }
+  };
+
+  const isRunning = jobState !== null && jobState.status !== 'COMPLETED' && jobState.status !== 'FAILED';
+
+  const getStepStatus = (stepKey: string, idx: number) => {
+    if (!jobState) return 'pending';
+    if (jobState.step_timings_ms[stepKey] !== undefined || jobState.status === 'COMPLETED') return 'done';
+    const order = ['QUEUED', 'INGESTING', 'CLEANING_SILVER', 'BUILDING_GOLD', 'GENERATING_DASHBOARD', 'COMPLETED'];
+    const curIdx = order.indexOf(jobState.status);
+    if (curIdx === idx + 1) return 'active';
+    if (curIdx > idx + 1) return 'done';
+    return 'pending';
   };
 
   return (
-    <div className="space-y-6 p-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Welcome to KYRON BI</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Intelligence Beyond Data — Connect, transform, model, and analyze with local-first AI.
-          </p>
+    <div className="mx-auto max-w-5xl space-y-8 p-6 md:p-10">
+      {/* Header */}
+      <div className="text-center">
+        <div className="mx-auto mb-3 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+          <Sparkles className="h-3.5 w-3.5" />
+          Zero-Config Auto-Dashboard • Medallion + DuckDB + Celery
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            onClick={() => setActiveNav('datasources')}
-            className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            <Upload className="h-4 w-4 text-blue-600" /> Upload Dataset
-          </button>
-          <button
-            onClick={() => setActiveNav('ai')}
-            className="flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
-          >
-            <Sparkles className="h-4 w-4" /> Ask AI Assistant
-          </button>
-          <button
-            onClick={handleSeedBanking}
-            disabled={seeding || !activeProjectId}
-            className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
-          >
-            <Landmark className="h-4 w-4" /> {seeding ? 'Loading...' : 'Load Banking BI Demo (Synthetic)'}
-          </button>
-        </div>
+        <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+          Upload Data. Get an Executive Dashboard in Seconds.
+        </h1>
+        <p className="mx-auto mt-2 max-w-2xl text-sm text-slate-500 dark:text-slate-400">
+          Drop any CSV, Excel, JSON, or Parquet file — or launch a 1-Click Banking dataset. KYRON automatically runs
+          Bronze → Silver → Gold Medallion ETL, Data Quality checks, and AI Chart Blueprinting.
+        </p>
       </div>
 
-      {seedMsg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
-          {seedMsg}
+      {/* Unified Upload & 1-Click Sample Hub */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f && !isRunning) handleFile(f);
+          }}
+          onClick={() => !isRunning && fileInputRef.current?.click()}
+          className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-10 text-center transition ${
+            dragActive
+              ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30'
+              : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50/70 dark:border-slate-700 dark:hover:bg-slate-800/40'
+          } ${isRunning ? 'pointer-events-none opacity-60' : ''}`}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.tsv,.xlsx,.xlsm,.xls,.parquet,.json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleFile(f);
+              e.target.value = '';
+            }}
+          />
+          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-100 text-blue-600 dark:bg-blue-950 dark:text-blue-400">
+            <UploadCloud className="h-6 w-6" />
+          </div>
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            Kéo & thả file dữ liệu vào đây hoặc bấm để chọn file
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Hỗ trợ CSV, Excel (.xlsx/.xls), Parquet, JSON (tối đa 200MB)
+          </p>
         </div>
-      )}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Recent Projects</h2>
-            <button onClick={() => setActiveNav('workspaces')} className="text-xs text-blue-600 hover:underline">
-              Manage
+        {/* 1-Click Banking Samples */}
+        <div className="mt-5 flex flex-col items-center justify-between gap-3 border-t border-slate-100 pt-5 sm:flex-row dark:border-slate-800">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            Hoặc trải nghiệm ngay không cần chuẩn bị file:
+          </div>
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              disabled={isRunning}
+              onClick={() => handleSample('credit_risk')}
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Landmark className="h-4 w-4" />
+              Chạy thử dữ liệu mẫu Ngân hàng (1-Click)
+            </button>
+            <button
+              disabled={isRunning}
+              onClick={() => handleSample('bank_churn')}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <Users className="h-4 w-4 text-emerald-500" />
+              Bank Churn Sample (5,000 rows)
             </button>
           </div>
-          <div className="space-y-2">
-            {(homeData?.recentProjects || []).map((p: any) => (
+        </div>
+
+        {/* Realtime Celery Pipeline Progress */}
+        {jobState && (
+          <div className="mt-6 rounded-xl border border-blue-200 bg-blue-50/50 p-4 dark:border-blue-900/50 dark:bg-blue-950/20">
+            <div className="mb-3 flex items-center justify-between text-xs">
+              <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                {jobState.status === 'COMPLETED' ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                ) : jobState.status === 'FAILED' ? (
+                  <AlertCircle className="h-4 w-4 text-rose-500" />
+                ) : (
+                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                )}
+                <span>{jobState.current_step}</span>
+              </div>
+              <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                {jobState.progress_pct}%
+              </span>
+            </div>
+
+            <div className="mb-4 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              <div
+                className="h-full rounded-full bg-blue-600 transition-all duration-300"
+                style={{ width: `${jobState.progress_pct}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              {PIPELINE_STEPS.map((st, idx) => {
+                const status = getStepStatus(st.key, idx);
+                const timing = jobState.step_timings_ms[st.key];
+                return (
+                  <div
+                    key={st.key}
+                    className={`rounded-lg border px-3 py-2 text-xs ${
+                      status === 'done'
+                        ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/50 dark:bg-emerald-950/30'
+                        : status === 'active'
+                        ? 'border-blue-300 bg-white dark:border-blue-700 dark:bg-slate-900'
+                        : 'border-slate-200 bg-white/60 opacity-60 dark:border-slate-800 dark:bg-slate-900/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-semibold text-slate-800 dark:text-slate-100">
+                      <span>{st.label}</span>
+                      {timing !== undefined && (
+                        <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                          {timing}ms
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">{st.desc}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-300">
+            <AlertCircle className="h-4 w-4 flex-shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Generated Dashboards List */}
+      <div>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Generated Auto-Dashboards
+          </h2>
+          <span className="text-xs text-slate-400">{dashboards.length} dashboard(s)</span>
+        </div>
+
+        {loadingList ? (
+          <div className="flex items-center gap-2 py-8 text-xs text-slate-400">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading dashboards...
+          </div>
+        ) : dashboards.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+            Chưa có dashboard nào. Hãy tải file lên hoặc bấm <strong>Chạy thử dữ liệu mẫu Ngân hàng (1-Click)</strong> ở trên.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {dashboards.map((d) => (
               <button
-                key={p.id}
-                onClick={() => setActiveProjectId(p.id)}
-                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
-                  activeProjectId === p.id
-                    ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/30'
-                    : 'border-slate-100 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50'
-                }`}
+                key={d.dataset_id}
+                onClick={() => navigateToDashboard(d.dataset_id)}
+                className="group flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-blue-400 hover:shadow-md dark:border-slate-800 dark:bg-slate-900"
               >
-                <span className="font-medium text-slate-800 dark:text-slate-200">{p.name}</span>
-                {activeProjectId === p.id && <span className="text-[10px] font-semibold text-blue-600">ACTIVE</span>}
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                      {d.domain || 'Analytics'}
+                    </span>
+                    <LayoutDashboard className="h-4 w-4 text-slate-400 group-hover:text-blue-600" />
+                  </div>
+                  <div className="line-clamp-1 text-sm font-bold text-slate-900 dark:text-white">{d.title}</div>
+                  <div className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{d.subtitle}</div>
+                </div>
+                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="h-3 w-3" /> {d.kpi_count} KPIs • {d.chart_count} Charts
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-blue-600 group-hover:translate-x-0.5 transition">
+                    Open <ArrowRight className="h-3 w-3" />
+                  </span>
+                </div>
               </button>
             ))}
           </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-              <LayoutDashboard className="h-4 w-4 text-blue-600" /> Recent Dashboards
-            </h2>
-            <button onClick={() => setActiveNav('studio')} className="text-xs text-blue-600 hover:underline">
-              Studio
-            </button>
-          </div>
-          <div className="space-y-2">
-            {(homeData?.recentDashboards || []).length === 0 ? (
-              <p className="text-xs text-slate-400">No dashboards yet. Create one in Dashboard Studio or via AI.</p>
-            ) : (
-              (homeData?.recentDashboards || []).map((d: any) => (
-                <button
-                  key={d.id}
-                  onClick={() => {
-                    setActiveDashboardId(d.id);
-                    setActiveNav('studio');
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg border border-slate-100 px-3 py-2 text-left text-xs hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/50"
-                >
-                  <span className="flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
-                    {d.isFavorite && <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />}
-                    {d.title}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Recent Datasets</h2>
-            <button onClick={() => setActiveNav('datasources')} className="text-xs text-blue-600 hover:underline">
-              All Sources
-            </button>
-          </div>
-          <div className="space-y-2">
-            {(homeData?.recentDatasets || []).length === 0 ? (
-              <p className="text-xs text-slate-400">Upload a CSV/Excel file or load the Synthetic Banking Demo.</p>
-            ) : (
-              (homeData?.recentDatasets || []).map((ds: any) => (
-                <div
-                  key={ds.id}
-                  className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2 text-xs dark:border-slate-800"
-                >
-                  <div>
-                    <div className="font-medium text-slate-800 dark:text-slate-200">{ds.name}</div>
-                    <div className="text-[10px] text-slate-400">
-                      {ds.rowCount} rows · {ds.columnCount} cols {ds.isSynthetic ? '· SYNTHETIC' : ''}
-                    </div>
-                  </div>
-                  <button onClick={() => setActiveNav('etl')} className="text-blue-600 hover:underline">
-                    Prep
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-            <Activity className="h-4 w-4 text-emerald-600" /> Recent Activity
-          </h2>
-          <div className="space-y-1.5 text-xs">
-            {(homeData?.recentActivity || []).slice(0, 6).map((a: any) => (
-              <div key={a.id} className="flex items-center justify-between border-b border-slate-100 py-1.5 dark:border-slate-800">
-                <span className="font-medium text-slate-700 dark:text-slate-300">{a.action}</span>
-                <span className="text-slate-400">{a.userEmail}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-            <Bell className="h-4 w-4 text-amber-500" /> Notifications
-          </h2>
-          {(homeData?.notifications || []).length === 0 ? (
-            <p className="text-xs text-slate-400">No new notifications.</p>
-          ) : (
-            <div className="space-y-2 text-xs">
-              {(homeData?.notifications || []).map((n: any) => (
-                <div key={n.id} className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/60">
-                  <div className="font-semibold text-slate-800 dark:text-slate-200">{n.title}</div>
-                  <div className="text-slate-500 dark:text-slate-400">{n.message}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        )}
       </div>
     </div>
   );

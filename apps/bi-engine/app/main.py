@@ -3,12 +3,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routers import analytics_ai, datasets, etl, query
+from app.routers import analytics_ai, datasets, etl, jobs, query
 
 app = FastAPI(
     title=settings.APP_NAME,
     version=settings.APP_VERSION,
-    description="KYRON BI — Python Analytical & AI Engine (DuckDB + Polars + Arrow + Ollama)",
+    description="KYRON BI — Zero-Config Auto-Dashboard Engine (Medallion + DuckDB + Parquet + Celery)",
 )
 
 app.add_middleware(
@@ -40,3 +40,4 @@ app.include_router(datasets.router)
 app.include_router(etl.router)
 app.include_router(query.router)
 app.include_router(analytics_ai.router)
+app.include_router(jobs.router)

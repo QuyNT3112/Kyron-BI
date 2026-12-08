@@ -399,3 +399,218 @@ def propose_ai_cleaning_steps(df: pl.DataFrame, instruction: Optional[str] = Non
                 })
 
     return proposals
+
+
+def _sanitize_col_name(name: str) -> str:
+    import re
+
+    cleaned = re.sub(r"[^0-9a-zA-Z_]+", "_", name.strip()).strip("_")
+    return cleaned or "col"
+
+
+def run_silver_etl(dataset_id: str) -> Dict[str, Any]:
+    """
+    Medallion Bronze -> Silver transformation:
+    - Normalize column names & types (auto-parse date strings)
+    - Remove exact duplicate rows
+    - Trim strings, standardize missing values (median/0 for measures, 'Unknown' for dimensions)
+    - Winsorize extreme >3*IQR numeric spikes
+    - Persist silver/cleaned.parquet + metadata/quality_report.json
+    """
+    import time
+    from app.services.data_quality import build_data_quality_report, save_quality_report
+    from app.services.ingestion import medallion_dir, medallion_parquet_path
+
+    t0 = time.perf_counter()
+    bronze_path = medallion_parquet_path(dataset_id, "bronze", "raw")
+    if not bronze_path.exists():
+        legacy = dataset_parquet_path(dataset_id, "original")
+        if legacy.exists():
+            bronze_path = legacy
+        else:
+            raise FileNotFoundError(f"Bronze dataset not found for '{dataset_id}'")
+
+    raw_df = pl.read_parquet(bronze_path)
+    df = raw_df.clone()
+
+    # 1. Sanitize column names uniquely
+    rename_map: Dict[str, str] = {}
+    seen: set = set()
+    for col in df.columns:
+        base = _sanitize_col_name(col)
+        cand = base
+        idx = 1
+        while cand in seen:
+            cand = f"{base}_{idx}"
+            idx += 1
+        seen.add(cand)
+        if cand != col:
+            rename_map[col] = cand
+    if rename_map:
+        df = df.rename(rename_map)
+
+    # 2. Deduplicate
+    before_dedup = df.height
+    df = df.unique(maintain_order=True)
+    dups_removed = before_dedup - df.height
+
+    # 3. Clean string columns & auto-parse date columns
+    str_exprs: List[pl.Expr] = []
+    for col in df.columns:
+        if df[col].dtype == pl.Utf8:
+            trimmed = pl.col(col).str.strip_chars()
+            str_exprs.append(
+                pl.when(trimmed == "").then(None).otherwise(trimmed).alias(col)
+            )
+    if str_exprs:
+        df = df.with_columns(str_exprs)
+
+    for col in df.columns:
+        if df[col].dtype == pl.Utf8 and any(
+            k in col.lower() for k in ("date", "created_at", "updated_at", "timestamp")
+        ):
+            parsed = df.select(pl.col(col).str.to_date(strict=False).alias("_d"))["_d"]
+            non_null_orig = df[col].drop_nulls().len()
+            if non_null_orig > 0 and parsed.drop_nulls().len() >= 0.8 * non_null_orig:
+                df = df.with_columns(parsed.alias(col))
+
+    # 4. Handle nulls & extreme (>3*IQR) outliers
+    outliers_capped = 0
+    fill_exprs: List[pl.Expr] = []
+    for col in df.columns:
+        s = df[col]
+        if s.dtype.is_numeric():
+            if s.null_count() > 0:
+                med = s.median()
+                fill_val = med if med is not None else 0
+                fill_exprs.append(pl.col(col).fill_null(fill_val).alias(col))
+            # Extreme outlier capping (>3*IQR) only on continuous floats with enough rows
+            if s.dtype in (pl.Float32, pl.Float64) and df.height >= 20:
+                non_null = s.drop_nulls()
+                if non_null.len() >= 20 and non_null.n_unique() > 10:
+                    q1, q3 = non_null.quantile(0.25), non_null.quantile(0.75)
+                    if q1 is not None and q3 is not None:
+                        iqr = float(q3) - float(q1)
+                        if iqr > 0:
+                            low, high = float(q1) - 3.0 * iqr, float(q3) + 3.0 * iqr
+                            ext_cnt = int(((non_null < low) | (non_null > high)).sum())
+                            if ext_cnt > 0:
+                                outliers_capped += ext_cnt
+                                fill_exprs.append(pl.col(col).clip(low, high).alias(col))
+        elif s.dtype == pl.Utf8 and s.null_count() > 0:
+            fill_exprs.append(pl.col(col).fill_null("Unknown").alias(col))
+
+    if fill_exprs:
+        df = df.with_columns(fill_exprs)
+
+    silver_path = medallion_parquet_path(dataset_id, "silver", "cleaned")
+    df.write_parquet(silver_path, compression="zstd")
+
+    quality_report = build_data_quality_report(
+        dataset_id=dataset_id,
+        raw_df=raw_df,
+        cleaned_df=df,
+        stage="silver",
+        duplicate_rows_removed=dups_removed,
+        outliers_capped=outliers_capped,
+    )
+    report_path = medallion_dir(dataset_id, "metadata") / "quality_report.json"
+    save_quality_report(quality_report, report_path)
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {
+        "dataset_id": dataset_id,
+        "silver_path": str(silver_path),
+        "quality_report_path": str(report_path),
+        "quality_report": quality_report.model_dump(),
+        "duration_ms": elapsed_ms,
+    }
+
+
+def run_gold_etl(dataset_id: str) -> Dict[str, Any]:
+    """
+    Medallion Silver -> Gold transformation:
+    - Sort by primary datetime/date column for Parquet row-group pruning
+    - Write gold/fact.parquet (and legacy current.parquet)
+    - Build pre-aggregated summary Parquet tables (gold/agg_<dim>.parquet)
+    - Persist metadata/gold_schema.json
+    """
+    import json
+    import time
+    from app.config import settings
+    from app.services.data_quality import load_quality_report
+    from app.services.ingestion import medallion_dir, medallion_parquet_path
+
+    t0 = time.perf_counter()
+    silver_path = medallion_parquet_path(dataset_id, "silver", "cleaned")
+    if not silver_path.exists():
+        raise FileNotFoundError(f"Silver dataset not found for '{dataset_id}'")
+
+    df = pl.read_parquet(silver_path)
+    meta_dir = medallion_dir(dataset_id, "metadata")
+    q_report = load_quality_report(meta_dir / "quality_report.json") or {}
+    col_roles = {c["name"]: c["semantic_role"] for c in q_report.get("columns", [])}
+
+    # Sort by first datetime column if available
+    dt_cols = [c for c in df.columns if col_roles.get(c) == "datetime"]
+    if dt_cols:
+        try:
+            df = df.sort(dt_cols[0])
+        except Exception:
+            pass
+
+    gold_fact_path = medallion_parquet_path(dataset_id, "gold", "fact")
+    df.write_parquet(gold_fact_path, compression="zstd")
+    # Sync legacy current.parquet
+    df.write_parquet(settings.datasets_dir / dataset_id / "current.parquet", compression="zstd")
+
+    measures = [c for c in df.columns if col_roles.get(c) == "measure" and df[c].dtype.is_numeric()]
+    dimensions = [
+        c for c in df.columns
+        if col_roles.get(c) in ("dimension", "datetime") and 1 < df[c].n_unique() <= 200
+    ]
+
+    pre_aggs: List[Dict[str, Any]] = []
+    if measures:
+        for dim in dimensions[:4]:
+            agg_exprs = [pl.len().alias("row_count")]
+            for m in measures[:6]:
+                agg_exprs.append(pl.col(m).sum().alias(f"sum_{m}"))
+                agg_exprs.append(pl.col(m).mean().alias(f"avg_{m}"))
+            agg_df = df.group_by(dim).agg(agg_exprs).sort("row_count", descending=True)
+            agg_name = f"agg_{dim}"
+            agg_path = medallion_parquet_path(dataset_id, "gold", agg_name)
+            agg_df.write_parquet(agg_path, compression="zstd")
+            pre_aggs.append({
+                "table_name": agg_name,
+                "dimension": dim,
+                "row_count": agg_df.height,
+                "path": str(agg_path),
+            })
+
+    gold_schema = {
+        "dataset_id": dataset_id,
+        "fact_table": str(gold_fact_path),
+        "row_count": df.height,
+        "column_count": df.width,
+        "parquet_size_bytes": gold_fact_path.stat().st_size,
+        "columns": [
+            {
+                "name": c,
+                "dtype": str(df[c].dtype),
+                "semantic_role": col_roles.get(c, "measure" if df[c].dtype.is_numeric() else "dimension"),
+            }
+            for c in df.columns
+        ],
+        "pre_aggregations": pre_aggs,
+    }
+    schema_path = meta_dir / "gold_schema.json"
+    schema_path.write_text(json.dumps(gold_schema, indent=2), encoding="utf-8")
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {
+        "dataset_id": dataset_id,
+        "gold_path": str(gold_fact_path),
+        "gold_schema": gold_schema,
+        "duration_ms": elapsed_ms,
+    }

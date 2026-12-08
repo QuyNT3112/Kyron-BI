@@ -85,12 +85,16 @@ services:
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-kyron_internal_token_change_in_production}
       REDIS_URL: redis://redis:6379/0
       REDIS_ENABLED: "true"
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
       DATA_DIR: /app/data
     volumes:
       - bi_data:/app/data
     depends_on:
-      - redis
-      - bi-engine
+      redis:
+        condition: service_healthy
+      bi-engine:
+        condition: service_started
 
   api:
     build:
@@ -119,11 +123,13 @@ services:
     container_name: kyron-web
     environment:
       VITE_API_URL: http://localhost:4000/api/v1
+      VITE_BI_ENGINE_URL: http://localhost:8000/api/v1
       VITE_WS_URL: http://localhost:4000
     ports:
       - "5173:80"
     depends_on:
       - api
+      - bi-engine
 
 volumes:
   postgres_data:

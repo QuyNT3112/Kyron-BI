@@ -257,3 +257,94 @@ def get_banking_templates() -> List[Dict[str, Any]]:
             ],
         },
     ]
+
+
+BANKING_SAMPLE_CATALOG: Dict[str, Dict[str, str]] = {
+    "credit_risk": {
+        "name": "Banking Credit Risk & Loan Portfolio (5,000 rows)",
+        "description": "Synthetic retail & commercial credit risk dataset with loan amounts, DTI, credit scores, DPD, and default flags.",
+    },
+    "bank_churn": {
+        "name": "Bank Customer Churn & Retention (5,000 rows)",
+        "description": "Synthetic retail banking customer churn dataset with balances, tenure, products, geography, and churn status.",
+    },
+}
+
+
+def build_banking_sample_dataframe(sample_key: str = "credit_risk", rows: int = 5000) -> pl.DataFrame:
+    """
+    Build a standardized synthetic banking DataFrame (Credit Risk or Bank Churn)
+    for 1-Click Zero-Config Auto-Dashboard demo.
+    """
+    rng = random.Random(42)
+    start_d = date(2025, 1, 1)
+
+    if sample_key == "bank_churn":
+        geos = ["North America", "Europe", "Asia Pacific", "Latin America"]
+        segments = ["Mass Retail", "Affluent", "SME", "Private Wealth"]
+        genders = ["Female", "Male"]
+        records = []
+        for idx in range(1, rows + 1):
+            age = rng.randint(21, 74)
+            tenure = rng.randint(0, 12)
+            products = rng.choices([1, 2, 3, 4], weights=[45, 38, 12, 5])[0]
+            balance = round(rng.uniform(0, 220000), 2) if rng.random() > 0.18 else 0.0
+            salary = round(rng.uniform(28000, 195000), 2)
+            credit_score = rng.randint(460, 850)
+            is_active = rng.choices([1, 0], weights=[62, 38])[0]
+            churn_prob = 0.08 + (0.18 if not is_active else 0.0) + (0.12 if products == 1 else 0.0) + (0.1 if age > 50 else 0.0)
+            exited = 1 if rng.random() < churn_prob else 0
+            records.append({
+                "customer_id": f"CUST-{idx:05d}",
+                "signup_date": (start_d + timedelta(days=rng.randint(0, 360))).isoformat(),
+                "geography": rng.choice(geos),
+                "customer_segment": rng.choice(segments),
+                "gender": rng.choice(genders),
+                "age": age,
+                "tenure_years": tenure,
+                "credit_score": credit_score,
+                "account_balance": balance,
+                "estimated_salary": salary,
+                "num_products": products,
+                "is_active_member": is_active,
+                "churned": exited,
+                "at_risk_balance": balance if exited else 0.0,
+            })
+        return pl.DataFrame(records)
+
+    # Default: credit_risk
+    branches = ["Downtown Flagship", "Midtown Corporate", "Harbor Commercial", "Westside Retail", "Tech Park Hub", "Southgate Financial"]
+    regions = {"Downtown Flagship": "North", "Midtown Corporate": "North", "Harbor Commercial": "East", "Westside Retail": "West", "Tech Park Hub": "West", "Southgate Financial": "South"}
+    segments = ["Retail", "SME", "Corporate", "Wealth"]
+    loan_types = ["Mortgage", "Commercial", "Auto", "Personal", "Working Capital"]
+    grades = ["A", "B", "C", "D", "E"]
+    records = []
+    for idx in range(1, rows + 1):
+        br = rng.choice(branches)
+        seg = rng.choice(segments)
+        l_type = rng.choice(loan_types)
+        grade = rng.choices(grades, weights=[28, 32, 22, 12, 6])[0]
+        principal = round(rng.uniform(12000, 750000), 2)
+        rate = round(rng.uniform(4.1, 13.8), 2)
+        dpd = rng.choices([0, 15, 45, 95, 140], weights=[76, 10, 6, 5, 3])[0]
+        is_default = 1 if dpd >= 90 else 0
+        dti = round(rng.uniform(10.0, 52.0), 2)
+        orig_date = (start_d + timedelta(days=rng.randint(0, 360))).isoformat()
+        records.append({
+            "loan_id": f"LN-{idx:05d}",
+            "origination_date": orig_date,
+            "branch_name": br,
+            "region": regions[br],
+            "customer_segment": seg,
+            "loan_type": l_type,
+            "risk_grade": grade,
+            "loan_amount": principal,
+            "interest_rate_pct": rate,
+            "monthly_interest_revenue": round(principal * (rate / 100.0) / 12.0, 2),
+            "debt_to_income_pct": dti,
+            "credit_score": rng.randint(520, 840),
+            "days_past_due": dpd,
+            "is_npl": is_default,
+            "npl_exposure": principal if is_default else 0.0,
+        })
+    return pl.DataFrame(records)

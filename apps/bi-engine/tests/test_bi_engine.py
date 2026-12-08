@@ -169,3 +169,93 @@ def test_sqlite_connector_and_tmdl_import():
     assert len(templates) == 10
     for tpl in templates:
         assert len(tpl.get("visuals", [])) >= 2, f"Template {tpl['id']} missing visuals"
+
+
+def test_zero_config_auto_dashboard_sample_medallion_and_copilot():
+    # 1. Trigger 1-Click Banking Sample Auto-Dashboard (sync mode for deterministic test)
+    r_trig = client.post(
+        "/api/v1/auto-dashboard/sample",
+        json={"sample_key": "credit_risk", "rows": 300, "sync": True},
+    )
+    assert r_trig.status_code == 200, r_trig.text
+    job_id = r_trig.json()["job_id"]
+    ds_id = r_trig.json()["dataset_id"]
+
+    # 2. Verify job status & per-step timings
+    r_job = client.get(f"/api/v1/jobs/{job_id}")
+    assert r_job.status_code == 200, r_job.text
+    job = r_job.json()
+    assert job["status"] == "COMPLETED"
+    assert job["progress_pct"] == 100
+    for step in ("INGESTING", "CLEANING_SILVER", "BUILDING_GOLD", "GENERATING_DASHBOARD"):
+        assert step in job["step_timings_ms"]
+
+    # 3. Verify Medallion layers on disk
+    ds_root = settings.datasets_dir / ds_id
+    assert (ds_root / "bronze" / "raw.parquet").exists()
+    assert (ds_root / "silver" / "cleaned.parquet").exists()
+    assert (ds_root / "gold" / "fact.parquet").exists()
+    assert (ds_root / "metadata" / "quality_report.json").exists()
+    assert (ds_root / "metadata" / "dashboard.json").exists()
+
+    # 4. Verify Dashboard payload
+    r_dash = client.get(f"/api/v1/dashboards/{ds_id}")
+    assert r_dash.status_code == 200, r_dash.text
+    payload = r_dash.json()
+    dash = payload["dashboard"]
+    assert 3 <= len(dash["kpis"]) <= 4
+    assert 4 <= len(dash["charts"]) <= 6
+    assert all(len(c["rows"]) > 0 for c in dash["charts"])
+    assert payload["quality_report"]["quality_score"] > 90.0
+
+    # 5. Safe Aggregation + Cache + SQL Injection Guard
+    r_agg1 = client.post(
+        "/api/v1/query/aggregate",
+        json={"dataset_id": ds_id, "dimension": "branch_name", "metric": "loan_amount", "aggregation": "SUM"},
+    )
+    assert r_agg1.status_code == 200, r_agg1.text
+    r_agg2 = client.post(
+        "/api/v1/query/aggregate",
+        json={"dataset_id": ds_id, "dimension": "branch_name", "metric": "loan_amount", "aggregation": "SUM"},
+    )
+    assert r_agg2.status_code == 200
+    assert r_agg2.json()["cache_hit"] is True
+
+    # Injection attempt via column name must be rejected
+    r_inj = client.post(
+        "/api/v1/query/aggregate",
+        json={"dataset_id": ds_id, "dimension": "branch_name; DROP TABLE gold_fact", "metric": "loan_amount", "aggregation": "SUM"},
+    )
+    assert r_inj.status_code == 400
+
+    # 6. AI Copilot modification
+    r_cop = client.post(
+        f"/api/v1/dashboards/{ds_id}/copilot",
+        json={"prompt": "Đổi biểu đồ 1 sang biểu đồ cột"},
+    )
+    assert r_cop.status_code == 200, r_cop.text
+    assert r_cop.json()["dashboard"]["charts"][0]["type"] == "bar"
+
+
+def test_zero_config_auto_dashboard_upload_csv():
+    csv_data = (
+        "order_id,region,category,order_date,sales,profit\n"
+        "O1,North,Tech,2026-01-05,1200,240\n"
+        "O1,North,Tech,2026-01-05,1200,240\n"
+        "O2,South,Furniture,2026-01-10,850,120\n"
+        "O3,East,Office,2026-02-12,,95\n"
+        "O4,West,Tech,2026-02-20,1600,320\n"
+    )
+    r_up = client.post(
+        "/api/v1/auto-dashboard/upload",
+        files={"file": ("orders.csv", io.BytesIO(csv_data.encode("utf-8")), "text/csv")},
+        data={"sync": "true"},
+    )
+    assert r_up.status_code == 200, r_up.text
+    ds_id = r_up.json()["dataset_id"]
+
+    r_dash = client.get(f"/api/v1/dashboards/{ds_id}")
+    assert r_dash.status_code == 200
+    qr = r_dash.json()["quality_report"]
+    assert qr["duplicate_rows_removed"] == 1
+    assert qr["row_count_cleaned"] == 4

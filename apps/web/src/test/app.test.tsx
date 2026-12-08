@@ -4,28 +4,34 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { AuthScreen } from '../components/AuthScreen';
 import { Sidebar } from '../components/Sidebar';
 import { EChartRenderer } from '../components/charts/EChartRenderer';
+import { HomeView } from '../pages/HomeView';
 import { useAppStore } from '../store/appStore';
 
 vi.mock('../lib/api', () => ({
   api: {
     get: vi.fn().mockResolvedValue({ data: [] }),
     post: vi.fn().mockResolvedValue({ data: {} }),
-    patch: vi.fn().mockResolvedValue({ data: {} }),
-    put: vi.fn().mockResolvedValue({ data: {} }),
-    delete: vi.fn().mockResolvedValue({ data: {} }),
   },
+  biApi: {
+    get: vi.fn().mockResolvedValue({ data: { dashboards: [] } }),
+    post: vi.fn().mockResolvedValue({ data: {} }),
+  },
+  listAutoDashboards: vi.fn().mockResolvedValue([]),
+  triggerSampleAutoDashboard: vi.fn().mockResolvedValue({ job_id: 'j1', dataset_id: 'd1', status: 'QUEUED' }),
+  uploadAutoDashboardFile: vi.fn().mockResolvedValue({ job_id: 'j2', dataset_id: 'd2', filename: 'a.csv', status: 'QUEUED' }),
+  getJobStatus: vi.fn().mockResolvedValue({ job_id: 'j1', dataset_id: 'd1', status: 'COMPLETED', progress_pct: 100, step_timings_ms: {}, total_duration_ms: 10 }),
   API_BASE_URL: 'http://localhost:4000/api/v1',
+  BI_ENGINE_URL: 'http://localhost:8000/api/v1',
 }));
 
-describe('KYRON BI Frontend Components', () => {
+describe('KYRON BI Zero-Config Frontend', () => {
   beforeEach(() => {
     useAppStore.setState({
       user: { id: 'u1', email: 'test@kyron.dev', name: 'Test User', role: 'admin' },
       token: 'fake-jwt',
       theme: 'light',
-      mode: 'advanced',
       activeNav: 'home',
-      datasets: [],
+      activeDashboardId: null,
     });
   });
 
@@ -36,16 +42,19 @@ describe('KYRON BI Frontend Components', () => {
     expect(screen.getByText('Create your workspace account')).toBeInTheDocument();
   });
 
-  it('Sidebar switches between Simple and Advanced mode and toggles theme', () => {
+  it('Sidebar renders streamlined 2-flow navigation and toggles theme', () => {
     render(<Sidebar />);
-    expect(screen.getByText('Data Preparation')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Simple'));
+    expect(screen.getByText('Upload & Dashboards')).toBeInTheDocument();
+    expect(screen.getByText('Smart Dashboard')).toBeInTheDocument();
     expect(screen.queryByText('Data Preparation')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText('Advanced'));
-    expect(screen.getByText('Data Preparation')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle('Toggle theme'));
     expect(useAppStore.getState().theme).toBe('dark');
+  });
+
+  it('HomeView renders 1-Click Banking Sample button and upload zone', () => {
+    render(<HomeView />);
+    expect(screen.getByText('Chạy thử dữ liệu mẫu Ngân hàng (1-Click)')).toBeInTheDocument();
   });
 
   it('EChartRenderer renders KPI, Scorecard, Loading, Error, and Empty states', () => {

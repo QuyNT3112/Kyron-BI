@@ -15,7 +15,28 @@ from app.config import settings
 def dataset_parquet_path(dataset_id: str, version: str = "current") -> Path:
     d = settings.datasets_dir / dataset_id
     d.mkdir(parents=True, exist_ok=True)
+    if version == "current":
+        gold_fact = d / "gold" / "fact.parquet"
+        if gold_fact.exists():
+            return gold_fact
+    if version == "original":
+        bronze_raw = d / "bronze" / "raw.parquet"
+        if bronze_raw.exists():
+            return bronze_raw
     return d / f"{version}.parquet"
+
+
+def medallion_dir(dataset_id: str, layer: str) -> Path:
+    """Return (and create) a Medallion layer directory: bronze | silver | gold | metadata."""
+    p = settings.datasets_dir / dataset_id / layer
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def medallion_parquet_path(dataset_id: str, layer: str, table_name: Optional[str] = None) -> Path:
+    default_names = {"bronze": "raw", "silver": "cleaned", "gold": "fact"}
+    name = table_name or default_names.get(layer, "data")
+    return medallion_dir(dataset_id, layer) / f"{name}.parquet"
 
 
 def detect_delimiter(sample_text: str) -> str:
@@ -265,11 +286,27 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
     }
 
 
+def save_bronze_parquet(df: pl.DataFrame, dataset_id: Optional[str] = None) -> Tuple[str, Path]:
+    ds_id = dataset_id or str(uuid.uuid4())
+    bronze_path = medallion_parquet_path(ds_id, "bronze", "raw")
+    df.write_parquet(bronze_path, compression="snappy")
+    # Keep legacy original.parquet pointer
+    legacy_orig = settings.datasets_dir / ds_id / "original.parquet"
+    df.write_parquet(legacy_orig, compression="snappy")
+    return ds_id, bronze_path
+
+
 def save_dataset_parquet(df: pl.DataFrame, dataset_id: Optional[str] = None) -> Tuple[str, Path, Path]:
     ds_id = dataset_id or str(uuid.uuid4())
-    orig_path = dataset_parquet_path(ds_id, "original")
-    curr_path = dataset_parquet_path(ds_id, "current")
-    if not orig_path.exists():
-        df.write_parquet(orig_path)
-    df.write_parquet(curr_path)
-    return ds_id, orig_path, curr_path
+    bronze_path = medallion_parquet_path(ds_id, "bronze", "raw")
+    gold_path = medallion_parquet_path(ds_id, "gold", "fact")
+    if not bronze_path.exists():
+        df.write_parquet(bronze_path, compression="snappy")
+    df.write_parquet(gold_path, compression="snappy")
+    # Keep legacy original/current paths for backward compatibility
+    legacy_orig = settings.datasets_dir / ds_id / "original.parquet"
+    legacy_curr = settings.datasets_dir / ds_id / "current.parquet"
+    if not legacy_orig.exists():
+        df.write_parquet(legacy_orig, compression="snappy")
+    df.write_parquet(legacy_curr, compression="snappy")
+    return ds_id, bronze_path, gold_path

@@ -3,9 +3,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app.core.duckdb_manager import query_engine
+from app.core.duckdb_manager import SafeAggregationRequest, query_engine
 from app.security import verify_internal_token
-from app.services.ingestion import dataset_parquet_path
+from app.services.ingestion import dataset_parquet_path, medallion_parquet_path
 from app.services.modeling import generate_date_table, suggest_relationships
 from app.services.semantic import execute_semantic_query
 
@@ -88,3 +88,18 @@ async def api_suggest_relationships(req: SuggestRelationshipsRequest):
 @router.post("/modeling/date-table")
 async def api_generate_date_table(start_year: int = 2022, end_year: int = 2027):
     return generate_date_table(start_year=start_year, end_year=end_year)
+
+
+@router.post("/aggregate")
+async def run_safe_aggregation(req: SafeAggregationRequest, use_cache: bool = True):
+    try:
+        gold_path = medallion_parquet_path(req.dataset_id, "gold", "fact")
+        if not gold_path.exists():
+            gold_path = dataset_parquet_path(req.dataset_id, "current")
+        return query_engine.execute_safe_aggregation(req, gold_path, use_cache=use_cache)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Aggregation error: {exc}")
